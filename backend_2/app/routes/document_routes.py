@@ -94,11 +94,11 @@ async def process_document_task(
             None,
             lambda: process_documents(
                 [str(file_path)],  # Ensure Path is converted to string
-                output_dir=str(output_subdir),
-                export_formats=["markdown", "json"],
-                auto_detect=True,
-                log_level="INFO",
-            )
+            output_dir=str(output_subdir),
+            export_formats=["markdown", "json"],
+            auto_detect=True,
+            log_level="INFO",
+        )
         )
         
         if not results:
@@ -312,13 +312,13 @@ async def upload_document(
         async def wrapped_task():
             try:
                 await process_document_task(
-                    document_id,
-                    file_path,
-                    file.filename,
-                    document_type,
-                    parsed_sections,
-                    parsed_terms,
-                )
+            document_id,
+            file_path,
+            file.filename,
+            document_type,
+            parsed_sections,
+            parsed_terms,
+        )
             except Exception as e:
                 logger.error(f"Background task error for document {document_id}: {e}", exc_info=True)
         
@@ -424,13 +424,13 @@ async def revalidate_document(
         async def wrapped_revalidate_task():
             try:
                 await process_document_task(
-                    document_id,
-                    file_path,
-                    doc["filename"],
-                    document_type,
-                    expected_sections,
-                    custom_terms,
-                )
+            document_id,
+            file_path,
+            doc["filename"],
+            document_type,
+            expected_sections,
+            custom_terms,
+        )
             except Exception as e:
                 logger.error(f"Background revalidation task error for document {document_id}: {e}", exc_info=True)
         
@@ -612,18 +612,96 @@ async def generate_report(
             )
         
         # Convert document data to dict format
+        # Safely extract _id - handle both string and ObjectId-like cases
+        try:
+            doc_id = doc.get("_id")
+            if doc_id is None:
+                doc_id = document_id
+            else:
+                doc_id = str(doc_id)
+        except Exception as e:
+            logger.warning(f"Error extracting _id: {e}, using document_id: {document_id}")
+            doc_id = document_id
+        
+        # Handle datetime objects - convert to datetime if needed, or use defaults
+        upload_timestamp = doc.get("upload_timestamp")
+        if not upload_timestamp:
+            upload_timestamp = datetime.utcnow()
+        elif not isinstance(upload_timestamp, datetime):
+            # Try to keep as-is if it's already serializable, otherwise use default
+            try:
+                if hasattr(upload_timestamp, 'isoformat'):
+                    pass  # Already datetime-like
+                elif isinstance(upload_timestamp, str):
+                    # Try parsing if it's a string
+                    try:
+                        from dateutil import parser
+                        upload_timestamp = parser.parse(upload_timestamp)
+                    except:
+                        upload_timestamp = datetime.utcnow()
+                else:
+                    upload_timestamp = datetime.utcnow()
+            except:
+                upload_timestamp = datetime.utcnow()
+        
+        analysis_completed_at = doc.get("analysis_completed_at")
+        if not analysis_completed_at:
+            analysis_completed_at = datetime.utcnow()
+        elif not isinstance(analysis_completed_at, datetime):
+            try:
+                if hasattr(analysis_completed_at, 'isoformat'):
+                    pass
+                elif isinstance(analysis_completed_at, str):
+                    try:
+                        from dateutil import parser
+                        analysis_completed_at = parser.parse(analysis_completed_at)
+                    except:
+                        analysis_completed_at = datetime.utcnow()
+                else:
+                    analysis_completed_at = datetime.utcnow()
+            except:
+                analysis_completed_at = datetime.utcnow()
+        
+        def clean_dict(d):
+            """Recursively remove _id keys from dictionaries"""
+            if isinstance(d, dict):
+                cleaned = {}
+                for k, v in d.items():
+                    if k == "_id":
+                        continue  # Skip _id keys
+                    elif isinstance(v, dict):
+                        cleaned[k] = clean_dict(v)
+                    elif isinstance(v, list):
+                        cleaned[k] = [clean_dict(item) if isinstance(item, dict) else item for item in v]
+                    else:
+                        cleaned[k] = v
+                return cleaned
+            return d
+        
+        # Clean nested dictionaries to remove any _id keys
+        metadata_clean = clean_dict(doc.get("metadata", {}))
+        validation_report_clean = clean_dict(doc.get("validation_report", {}))
+        findings_clean = []
+        for finding in doc.get("findings", []):
+            if isinstance(finding, dict):
+                findings_clean.append(clean_dict(finding))
+            else:
+                findings_clean.append(finding)
+        
         doc_data = {
-            "id": str(doc["_id"]),
-            "filename": doc.get("filename", "Unknown"),
-            "file_type": doc.get("file_type", ""),
-            "upload_timestamp": doc.get("upload_timestamp"),
-            "risk_score": doc.get("risk_score", 0.0),
-            "findings": doc.get("findings", []),
-            "metadata": doc.get("metadata", {}),
-            "validation_report": doc.get("validation_report", {}),
-            "processed_files": doc.get("processed_files", {}),
-            "analysis_completed_at": doc.get("analysis_completed_at")
+            "id": doc_id,
+            "filename": str(doc.get("filename", "Unknown")),
+            "file_type": str(doc.get("file_type", "")),
+            "upload_timestamp": upload_timestamp,
+            "risk_score": float(doc.get("risk_score", 0.0)),
+            "findings": findings_clean,
+            "metadata": metadata_clean,
+            "validation_report": validation_report_clean,
+            "processed_files": clean_dict(doc.get("processed_files", {})),
+            "analysis_completed_at": analysis_completed_at
         }
+        
+        logger.debug(f"Prepared doc_data for report generation: id={doc_data['id']}, filename={doc_data['filename']}")
         
         # Get image analysis if requested and available
         image_data = None
@@ -645,12 +723,21 @@ async def generate_report(
                 }
         
         # Generate report
-        report_service = get_report_generation_service()
-        markdown_report = await report_service.generate_complete_report(
-            document_data=doc_data,
-            image_data=image_data,
-            persona=persona.lower()
-        )
+        try:
+            report_service = get_report_generation_service()
+            logger.info(f"Calling report generation service for persona: {persona}")
+            markdown_report = await report_service.generate_complete_report(
+                document_data=doc_data,
+                image_data=image_data,
+                persona=persona.lower()
+            )
+            logger.info(f"Report generation completed successfully for persona: {persona}")
+        except KeyError as ke:
+            logger.error(f"KeyError in report generation: {ke}, document_data keys: {list(doc_data.keys()) if doc_data else 'None'}", exc_info=True)
+            raise
+        except Exception as e:
+            logger.error(f"Exception in report generation: {type(e).__name__}: {e}", exc_info=True)
+            raise
         
         # Save report to output directory
         output_dir = OUTPUT_DIR / document_id

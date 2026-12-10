@@ -21,6 +21,49 @@ from app.database.connection import Database
 _log = setup_logging(level="INFO")
 
 
+def safe_json_dumps(obj, indent=2):
+    """Safely serialize objects to JSON, handling special types"""
+    def json_serializer(obj):
+        """Custom JSON serializer for datetime and other objects"""
+        if isinstance(obj, datetime):
+            return obj.isoformat()
+        elif hasattr(obj, '__dict__'):
+            # Handle custom objects by converting to dict
+            try:
+                return {k: v for k, v in obj.__dict__.items() if not k.startswith('_')}
+            except:
+                return str(obj)
+        elif isinstance(obj, dict):
+            # Recursively clean dict, removing _id keys that might cause issues
+            cleaned = {}
+            for k, v in obj.items():
+                if k == '_id':
+                    # Skip _id or convert to string
+                    cleaned['id'] = str(v) if v is not None else None
+                else:
+                    try:
+                        cleaned[k] = json_serializer(v)
+                    except:
+                        cleaned[k] = str(v)
+            return cleaned
+        elif isinstance(obj, (list, tuple)):
+            return [json_serializer(item) for item in obj]
+        else:
+            try:
+                json.dumps(obj)  # Test if serializable
+                return obj
+            except:
+                return str(obj)
+    
+    try:
+        serialized = json_serializer(obj)
+        return json.dumps(serialized, indent=indent)
+    except Exception as e:
+        _log.error(f"Error in safe_json_dumps: {e}", exc_info=True)
+        # Fallback to simple string representation
+        return json.dumps({"error": "Failed to serialize data", "original_error": str(e)}, indent=indent)
+
+
 class ReportGenerationService:
     """Generate persona-specific reports using Groq API"""
     
@@ -121,6 +164,18 @@ class ReportGenerationService:
             data_summary["image_integrity_score"] = integrity_score
             data_summary["authenticity_score"] = image_data.get("authenticity_score", 0)
         
+        # Safely extract values for prompt (use .get() to avoid KeyError)
+        risk_score_val = data_summary.get('risk_score', 0)
+        risk_level_val = data_summary.get('risk_level', 'Unknown')
+        risk_emoji_val = data_summary.get('risk_emoji', '')
+        verdict_val = data_summary.get('verdict', '')
+        doc_type_val = data_summary.get('document_type', 'Unknown')
+        filename_val = data_summary.get('filename', 'Unknown')
+        upload_date_val = data_summary.get('upload_date', '')
+        total_issues_val = data_summary.get('total_issues', 0)
+        errors_val = data_summary.get('errors', 0)
+        warnings_val = data_summary.get('warnings', 0)
+        
         prompt = f"""Generate an Executive Summary report for document analysis in markdown format.
 
 REQUIREMENTS:
@@ -132,20 +187,20 @@ REQUIREMENTS:
 - Keep it brief (1-2 pages max)
 
 DATA PROVIDED:
-{json.dumps(data_summary, indent=2)}
+{safe_json_dumps(data_summary)}
 
 STRUCTURE REQUIRED:
-1. **Overall Risk Score**: {data_summary['risk_score']}/100 ({data_summary['risk_level']} Risk {data_summary['risk_emoji']})
-2. **Risk Level Indicator**: {data_summary['risk_emoji']} {data_summary['risk_level']}
-3. **Summary Verdict**: {data_summary['verdict']}
+1. **Overall Risk Score**: {risk_score_val}/100 ({risk_level_val} Risk {risk_emoji_val})
+2. **Risk Level Indicator**: {risk_emoji_val} {risk_level_val}
+3. **Summary Verdict**: {verdict_val}
 4. **Document Information**:
-   - Type: {data_summary['document_type']}
-   - Source: {data_summary['filename']}
-   - Upload Date: {data_summary['upload_date']}
+   - Type: {doc_type_val}
+   - Source: {filename_val}
+   - Upload Date: {upload_date_val}
 5. **Quick Stats**:
-   - Total Issues: {data_summary['total_issues']}
-   - Errors: {data_summary['errors']}
-   - Warnings: {data_summary['warnings']}
+   - Total Issues: {total_issues_val}
+   - Errors: {errors_val}
+   - Warnings: {warnings_val}
 
 {f"6. **Image Integrity**: {data_summary.get('image_integrity_score', 0)}/100 (Authenticity: {data_summary.get('authenticity_score', 0)})" if image_data else ""}
 
@@ -181,6 +236,10 @@ Generate the complete markdown report now. Use professional formatting with prop
             "all_findings": findings
         }
         
+        filename_val = data_summary.get('filename', 'Unknown')
+        risk_score_val = data_summary.get('risk_score', 0)
+        total_issues_val = data_summary.get('total_issues', 0)
+        
         prompt = f"""Generate a detailed Issue Breakdown report for compliance officers in markdown format.
 
 REQUIREMENTS:
@@ -193,10 +252,10 @@ REQUIREMENTS:
 - Link each issue to potential document locations if provided
 
 DATA PROVIDED:
-{json.dumps(data_summary, indent=2, default=str)}
+{safe_json_dumps(data_summary)}
 
 STRUCTURE REQUIRED:
-1. **Summary**: Total issues found, breakdown by severity
+1. **Summary**: Total issues found ({total_issues_val}), breakdown by severity, Risk Score: {risk_score_val}/100
 2. **Issue Table**: All issues with Category, Description, Severity, Suggested Action
 3. **Detailed Findings**: Expand each high/medium severity issue with:
    - Exact location in document (if available)
@@ -240,6 +299,10 @@ Generate the complete markdown report with proper table formatting."""
             "ai_detection": ai_detection
         }
         
+        integrity_score_val = data_summary.get('integrity_score', 0)
+        tampering_val = data_summary.get('tampering_detected', False)
+        ai_prob_val = data_summary.get('ai_generated_probability', 0)
+        
         prompt = f"""Generate an Image & Authenticity Checks report for compliance/legal teams in markdown format.
 
 REQUIREMENTS:
@@ -250,19 +313,19 @@ REQUIREMENTS:
 - Highlight any red flags prominently
 
 DATA PROVIDED:
-{json.dumps(data_summary, indent=2, default=str)}
+{safe_json_dumps(data_summary)}
 
 STRUCTURE REQUIRED:
-1. **Integrity Score**: {data_summary['integrity_score']}/100
+1. **Integrity Score**: {integrity_score_val}/100
 2. **Tampering Analysis**:
-   - Detected: {data_summary['tampering_detected']}
+   - Detected: {tampering_val}
    - Pixel-level analysis results
    - ELA visualization indicators (if available)
 3. **Metadata Review**:
    - Creation date and software used
    - Modification timestamps
    - Red flags found
-4. **AI-Generated Probability**: {data_summary['ai_generated_probability']}% likelihood AI-generated
+4. **AI-Generated Probability**: {ai_prob_val}% likelihood AI-generated
 5. **Reverse Image Search**: Results (if available)
 6. **Forensic Analysis**: Detailed technique results
 
@@ -302,6 +365,8 @@ Generate the complete markdown report with technical details and evidence."""
             "found_sections": validation_report.get("found_sections", [])
         }
         
+        completeness_score_val = data_summary.get('completeness_score', 0)
+        
         prompt = f"""Generate a Document Format Validation report for front office/operations teams in markdown format.
 
 REQUIREMENTS:
@@ -312,10 +377,10 @@ REQUIREMENTS:
 - Provide quick checklist format where possible
 
 DATA PROVIDED:
-{json.dumps(data_summary, indent=2, default=str)}
+{safe_json_dumps(data_summary)}
 
 STRUCTURE REQUIRED:
-1. **Completeness Score**: {data_summary['completeness_score']}/100
+1. **Completeness Score**: {completeness_score_val}/100
 2. **Header/Footer Consistency**: Check results
 3. **Section Order**: Expected vs found sections
 4. **Formatting Flags**: Any irregular formatting detected
@@ -367,6 +432,15 @@ Generate the complete markdown report focused on structural compliance."""
             "version": "1.0"
         }
         
+        doc_id_val = data_summary.get('document_id', 'Unknown')
+        filename_val = data_summary.get('filename', 'Unknown')
+        upload_ts_val = data_summary.get('upload_timestamp', '')
+        completed_ts_val = data_summary.get('analysis_completed_at', '')
+        analyst_id_val = data_summary.get('analyst_id', 'SYSTEM')
+        processing_method_val = data_summary.get('processing_method', 'Unknown')
+        checks_performed_val = ', '.join(data_summary.get('checks_performed', []))
+        version_val = data_summary.get('version', '1.0')
+        
         prompt = f"""Generate an Audit Trail report for compliance and internal audit in markdown format.
 
 REQUIREMENTS:
@@ -377,19 +451,19 @@ REQUIREMENTS:
 - Suitable for regulatory defense
 
 DATA PROVIDED:
-{json.dumps(data_summary, indent=2, default=str)}
+{safe_json_dumps(data_summary)}
 
 STRUCTURE REQUIRED:
 1. **Processing Information**:
-   - Document ID: {data_summary['document_id']}
-   - Filename: {data_summary['filename']}
-   - Upload Timestamp: {data_summary['upload_timestamp']}
-   - Analysis Completed: {data_summary['analysis_completed_at']}
+   - Document ID: {doc_id_val}
+   - Filename: {filename_val}
+   - Upload Timestamp: {upload_ts_val}
+   - Analysis Completed: {completed_ts_val}
 2. **Analyst Information**:
-   - Analyst/System ID: {data_summary['analyst_id']}
-   - Processing Method: {data_summary['processing_method']}
-3. **Checks Performed**: {', '.join(data_summary['checks_performed'])}
-4. **Version History**: Version {data_summary['version']}
+   - Analyst/System ID: {analyst_id_val}
+   - Processing Method: {processing_method_val}
+3. **Checks Performed**: {checks_performed_val}
+4. **Version History**: Version {version_val}
 
 Generate the complete markdown report with all traceability information."""
         
@@ -457,19 +531,27 @@ Generate the complete markdown report with all traceability information."""
             
             system_message = "You are a professional report generation assistant. Generate well-structured markdown reports for financial compliance and document analysis. Use clear headers, tables, bullet points, and professional formatting."
             
+            # Run synchronous Groq API call in executor to avoid blocking
+            import asyncio
+            loop = asyncio.get_event_loop()
+            
             response = None
             for model_name in models_to_try:
                 try:
                     _log.info(f"Calling Groq API with model: {model_name} for {report_type} report...")
-                    response = client.chat.completions.create(
-                        model=model_name,
-                        messages=[
-                            {"role": "system", "content": system_message},
-                            {"role": "user", "content": prompt}
-                        ],
-                        temperature=0.3,  # Lower temperature for consistent, professional reports
-                        max_tokens=4000
-                    )
+                    # Run in executor to avoid blocking the event loop
+                    # Capture model_name in closure correctly
+                    def make_request(m=model_name):
+                        return client.chat.completions.create(
+                            model=m,
+                            messages=[
+                                {"role": "system", "content": system_message},
+                                {"role": "user", "content": prompt}
+                            ],
+                            temperature=0.3,  # Lower temperature for consistent, professional reports
+                            max_tokens=4000
+                        )
+                    response = await loop.run_in_executor(None, make_request)
                     _log.info(f"Groq API {report_type} report generation completed")
                     break
                 except Exception as api_error:
@@ -482,6 +564,9 @@ Generate the complete markdown report with all traceability information."""
             markdown_content = response.choices[0].message.content.strip()
             return markdown_content
             
+        except KeyError as ke:
+            _log.error(f"KeyError in {report_type} report generation: {ke}", exc_info=True)
+            raise Exception(f"Missing required field: {ke}")
         except Exception as e:
             _log.error(f"Error generating {report_type} report with Groq: {e}", exc_info=True)
             raise Exception(f"Failed to generate report: {str(e)}")

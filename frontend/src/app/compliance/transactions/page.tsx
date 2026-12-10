@@ -363,8 +363,8 @@ export default function ComplianceTransactionsPage() {
                                     <div className="flex flex-col gap-3 overflow-y-auto pr-2">
                                         {transactions.map((transaction) => (
                                             <Card
-                                                key={transaction.id}
-                                                className={`cursor-pointer transition-colors hover:bg-accent/50 ${selectedTransaction?.id === transaction.id
+                                                key={transaction.transaction_id || transaction.id}
+                                                className={`cursor-pointer transition-colors hover:bg-accent/50 ${selectedTransaction?.transaction_id === transaction.transaction_id
                                                     ? "border-primary ring-2 ring-primary/20"
                                                     : ""
                                                     }`}

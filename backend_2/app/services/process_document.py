@@ -782,7 +782,7 @@ class DocumentProcessor:
                 json_content,
                 True,
             )
-            
+        
         except Exception as e:
             _log.error(f"Failed to process {source} with Google Vision: {e}", exc_info=True)
             # Return DocumentProcessingResult for error case (consistent interface)

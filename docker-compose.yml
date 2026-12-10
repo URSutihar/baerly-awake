@@ -82,7 +82,7 @@ services:
         POSTGRES_USER: baer_aml
         POSTGRES_PASSWORD: baer_aml
       ports:
-        - "5432:5432"
+        - "5433:5432"  # Use 5433 externally to avoid conflict with local PostgreSQL
       volumes:
         - db_data:/var/lib/postgresql/data
 
